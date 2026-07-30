@@ -2,46 +2,70 @@ import json
 import re
 from typing import Dict, List
 
-from groq import Groq
+from openai import OpenAI, OpenAIError
 
 from backend.config import settings
 
 
-class GroqAPIError(Exception):
+class OpenAIAPIError(Exception):
     pass
 
 
 _client = None
 
 
-def get_client() -> Groq:
+def get_client() -> OpenAI:
     global _client
     if _client is None:
-        if not settings.GROQ_API_KEY:
-            raise GroqAPIError("GROQ_API_KEY is not configured. Set it in your .env file.")
-        _client = Groq(api_key=settings.GROQ_API_KEY)
+        if not settings.openai_key_configured:
+            raise OpenAIAPIError(
+                "OPENAI_API_KEY is not configured. Set it in your .env file."
+            )
+        _client = OpenAI(api_key=settings.OPENAI_API_KEY, timeout=60.0)
     return _client
 
 
 def _chat(
     messages: List[Dict[str, str]],
-    temperature: float = 0.3,
     json_mode: bool = False,
     max_tokens: int = 1024,
 ) -> str:
-    kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
-    try:
-        response = get_client().chat.completions.create(
-            model=settings.GROQ_MODEL,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=30,
-            **kwargs,
+    instructions = "\n\n".join(
+        message["content"] for message in messages if message["role"] == "system"
+    )
+    user_input = "\n\n".join(
+        message["content"] for message in messages if message["role"] == "user"
+    )
+    if json_mode:
+        instructions += "\nReturn only a valid JSON object without Markdown fences."
+    def create_response(output_tokens: int):
+        return get_client().responses.create(
+            model=settings.OPENAI_MODEL,
+            instructions=instructions,
+            input=user_input,
+            reasoning={"effort": "minimal"},
+            max_output_tokens=output_tokens,
         )
-    except Exception as e:
-        raise GroqAPIError(str(e)) from e
-    return response.choices[0].message.content
+
+    try:
+        response = create_response(max_tokens)
+        if (
+            not response.output_text
+            and response.status == "incomplete"
+            and response.incomplete_details
+            and response.incomplete_details.reason == "max_output_tokens"
+        ):
+            response = create_response(max_tokens * 2)
+    except OpenAIError as e:
+        raise OpenAIAPIError(str(e)) from e
+    if not response.output_text:
+        detail = (
+            f" Response status: {response.status}."
+            if response.status
+            else ""
+        )
+        raise OpenAIAPIError(f"OpenAI returned an empty response.{detail}")
+    return response.output_text
 
 
 def _safe_json_parse(raw: str) -> dict:
@@ -51,7 +75,7 @@ def _safe_json_parse(raw: str) -> dict:
         match = re.search(r"\{.*\}", raw, re.DOTALL)
         if match:
             return json.loads(match.group(0))
-        raise GroqAPIError("Failed to parse LLM JSON response")
+        raise OpenAIAPIError("Failed to parse LLM JSON response")
 
 
 def generate_answer(question: str, chunks: List[Dict]) -> str:
@@ -71,7 +95,7 @@ def generate_answer(question: str, chunks: List[Dict]) -> str:
             "content": f"Context:\n{context}\n\nQuestion: {question}",
         },
     ]
-    return _chat(messages, temperature=0.2, max_tokens=600)
+    return _chat(messages, max_tokens=1000)
 
 
 def generate_summary(context: str) -> str:
@@ -85,7 +109,7 @@ def generate_summary(context: str) -> str:
         },
         {"role": "user", "content": f"Document text:\n{context}"},
     ]
-    return _chat(messages, temperature=0.3, max_tokens=800)
+    return _chat(messages, max_tokens=1600)
 
 
 def generate_keywords(context: str, max_keywords: int = 15) -> List[str]:
@@ -99,7 +123,7 @@ def generate_keywords(context: str, max_keywords: int = 15) -> List[str]:
         },
         {"role": "user", "content": f"Document text:\n{context}"},
     ]
-    raw = _chat(messages, temperature=0.2, json_mode=True, max_tokens=500)
+    raw = _chat(messages, json_mode=True, max_tokens=800)
     data = _safe_json_parse(raw)
     return data.get("keywords", [])
 
@@ -116,7 +140,7 @@ def generate_faqs(context: str, num_faqs: int = 5) -> List[Dict[str, str]]:
         },
         {"role": "user", "content": f"Document text:\n{context}"},
     ]
-    raw = _chat(messages, temperature=0.4, json_mode=True, max_tokens=1200)
+    raw = _chat(messages, json_mode=True, max_tokens=2000)
     data = _safe_json_parse(raw)
     return data.get("faqs", [])
 
@@ -133,6 +157,6 @@ def generate_entities(context: str) -> List[Dict[str, str]]:
         },
         {"role": "user", "content": f"Document text:\n{context}"},
     ]
-    raw = _chat(messages, temperature=0.1, json_mode=True, max_tokens=1200)
+    raw = _chat(messages, json_mode=True, max_tokens=2000)
     data = _safe_json_parse(raw)
     return data.get("entities", [])

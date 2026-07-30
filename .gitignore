@@ -4,3 +4,5 @@ __pycache__/
 .env
 *.log
 *_log.txt
+frontend/node_modules/
+frontend/dist/

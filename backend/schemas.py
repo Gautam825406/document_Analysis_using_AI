@@ -75,4 +75,4 @@ class EntitiesResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: str
-    groq_key_configured: bool
+    openai_key_configured: bool

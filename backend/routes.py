@@ -6,8 +6,8 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from backend.chunking import build_chunks_with_pages
 from backend.config import settings
 from backend.embeddings import embed_texts
-from backend.groq_client import (
-    GroqAPIError,
+from backend.openai_client import (
+    OpenAIAPIError,
     generate_answer,
     generate_entities,
     generate_faqs,
@@ -39,7 +39,9 @@ router = APIRouter(prefix="/api")
 
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    return HealthResponse(status="ok", groq_key_configured=bool(settings.GROQ_API_KEY))
+    return HealthResponse(
+        status="ok", openai_key_configured=settings.openai_key_configured
+    )
 
 
 @router.post("/upload", response_model=UploadResponse)
@@ -109,7 +111,7 @@ def ask(request: AskRequest) -> AskResponse:
     chunks = retrieve_top_k(request.doc_id, request.question, request.top_k)
     try:
         answer = generate_answer(request.question, chunks)
-    except GroqAPIError as e:
+    except OpenAIAPIError as e:
         raise HTTPException(status_code=502, detail=f"LLM service error: {e}") from e
     sources = [SourceChunk(**c) for c in chunks]
     return AskResponse(answer=answer, sources=sources)
@@ -120,7 +122,7 @@ def summary(request: SummaryRequest) -> SummaryResponse:
     context = get_document_context(request.doc_id)
     try:
         text = generate_summary(context)
-    except GroqAPIError as e:
+    except OpenAIAPIError as e:
         raise HTTPException(status_code=502, detail=f"LLM service error: {e}") from e
     return SummaryResponse(summary=text)
 
@@ -130,7 +132,7 @@ def keywords(request: KeywordsRequest) -> KeywordsResponse:
     context = get_document_context(request.doc_id)
     try:
         kw = generate_keywords(context, request.max_keywords)
-    except GroqAPIError as e:
+    except OpenAIAPIError as e:
         raise HTTPException(status_code=502, detail=f"LLM service error: {e}") from e
     return KeywordsResponse(keywords=kw)
 
@@ -140,7 +142,7 @@ def faqs(request: FaqsRequest) -> FaqsResponse:
     context = get_document_context(request.doc_id)
     try:
         items = generate_faqs(context, request.num_faqs)
-    except GroqAPIError as e:
+    except OpenAIAPIError as e:
         raise HTTPException(status_code=502, detail=f"LLM service error: {e}") from e
     return FaqsResponse(faqs=items)
 
@@ -150,6 +152,6 @@ def entities(request: EntitiesRequest) -> EntitiesResponse:
     context = get_document_context(request.doc_id)
     try:
         items = generate_entities(context)
-    except GroqAPIError as e:
+    except OpenAIAPIError as e:
         raise HTTPException(status_code=502, detail=f"LLM service error: {e}") from e
     return EntitiesResponse(entities=items)
